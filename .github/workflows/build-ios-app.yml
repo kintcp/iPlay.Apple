@@ -28,6 +28,11 @@ jobs:
           token: ${{ secrets.REPO_TOKEN }}
           submodules: recursive
 
+      - name: 🔨 Setup Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+          
       - name: ⚙️ Run XcodeGen
         id: setup
         run: |
@@ -35,16 +40,12 @@ jobs:
             brew install xcodegen
           fi
           xcodegen
+          xcodebuild -downloadComponent MetalToolchain
           # write AuthKey.p8 for App Store Connect API Key authentication
           echo "${{ secrets.APPSTORE_API_PRIVATE_KEY }}" > .meta/config/AuthKey.p8
           # write AuthKey.p8 absolute path for xcodebuild to use
           echo "auth-key-path=$PWD/.meta/config/AuthKey.p8" >> "$GITHUB_OUTPUT"
           echo "AUTH_KEY_PATH=$PWD/.meta/config/AuthKey.p8" >> "$GITHUB_ENV"
-
-      - name: 🔨 Setup Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
 
       - name: 🔑 Import code sign
         if: github.ref == 'refs/heads/prod'
