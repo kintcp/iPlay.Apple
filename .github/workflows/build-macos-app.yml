@@ -64,10 +64,12 @@ jobs:
     # needs: test
     if: github.ref == 'refs/heads/prod'
     runs-on: macos-26
-    # TestFlight processing and notarization can each take a while.
-    timeout-minutes: 90
+    # TestFlight, notarization, and the first compilation-cache upload can each take a while.
+    timeout-minutes: 120
     permissions:
       contents: write
+      # actions/cache save needs this. Job permissions replace the workflow set.
+      actions: write
     env:
       APP_VERSION: "1.0.0"
     steps:
@@ -97,6 +99,33 @@ jobs:
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: "~26.4.0"
+
+      - name: Cache key
+        id: xcode
+        run: |
+          version="$(xcodebuild -version | awk 'NR==1{print $2}')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir -p .build/CompilationCache .build/DerivedData
+
+      # Separate from the iOS caches: this job is Xcode 26.4 / macosx, and a
+      # shared key would restore the wrong artifacts and evict the iOS entries.
+      - name: Restore package cache
+        id: spm
+        uses: actions/cache/restore@v6
+        with:
+          path: .build/DerivedData/SourcePackages
+          key: macos-spm-${{ hashFiles('.meta/project.yml', 'project.yml', 'modules/**/Package.swift', 'library/**/Package.swift') }}
+          restore-keys: |
+            macos-spm-
+
+      - name: Restore compilation cache
+        id: cas
+        uses: actions/cache/restore@v6
+        with:
+          path: .build/CompilationCache
+          key: macos-cas-${{ steps.xcode.outputs.version }}-macosx-${{ github.run_id }}
+          restore-keys: |
+            macos-cas-${{ steps.xcode.outputs.version }}-macosx-
 
       - name: 🔑 Import Code Signing Certificates
         # One .p12 with Apple Distribution, Mac Installer Distribution and
@@ -162,6 +191,10 @@ jobs:
           authentication-key-id: ${{ secrets.APPSTORE_API_KEY_ID }}
           authentication-key-issuer-id: ${{ secrets.APPSTORE_ISSUER_ID }}
           allow-provisioning-updates: true
+          build-settings: |
+            COMPILATION_CACHE_ENABLE_CACHING=YES
+            COMPILATION_CACHE_KEEP_CAS_DIRECTORY=YES
+            COMPILATION_CACHE_CAS_PATH=${{ github.workspace }}/.build/CompilationCache
 
       # TestFlight runs before the DMG so a notary-service outage can't block
       # it. To never upload twice instead, move this step after Notarize DMG.
@@ -192,6 +225,10 @@ jobs:
           # run_attempt makes a re-run upload a new, higher build instead of
           # being rejected as a duplicate.
           build-number: ${{ steps.info.outputs.git-commit-count }}.${{ github.run_attempt }}
+          build-settings: |
+            COMPILATION_CACHE_ENABLE_CACHING=YES
+            COMPILATION_CACHE_KEEP_CAS_DIRECTORY=YES
+            COMPILATION_CACHE_CAS_PATH=${{ github.workspace }}/.build/CompilationCache
 
       # - name: 🔏 Export Developer ID
       #   id: devid
@@ -235,6 +272,26 @@ jobs:
           files: ${{ steps.dmg.outputs.dmg-path }}
           generate_release_notes: true
           make_latest: true
+
+      - name: Report cache sizes
+        if: success()
+        run: du -sh .build/CompilationCache .build/DerivedData/SourcePackages 2>/dev/null || true
+
+      - name: Save package cache
+        if: success() && steps.spm.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .build/DerivedData/SourcePackages
+          key: macos-spm-${{ hashFiles('.meta/project.yml', 'project.yml', 'modules/**/Package.swift', 'library/**/Package.swift') }}
+
+      - name: Save compilation cache
+        if: success()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .build/CompilationCache
+          key: macos-cas-${{ steps.xcode.outputs.version }}-macosx-${{ github.run_id }}
 
       - name: 📤 Upload Logs
         uses: actions/upload-artifact@v7
