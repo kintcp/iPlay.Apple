@@ -14,11 +14,15 @@ concurrency:
 
 permissions:
   contents: write
+  # actions/cache save needs this. Setting any permission drops the rest to none.
+  actions: write
 
 jobs:
   build_ios:
     runs-on: xcode-27
-    timeout-minutes: 60
+    # Warm-cache upload sits after TestFlight. A 45min archive plus a multi-GB
+    # cache save does not fit in 60.
+    timeout-minutes: 90
     steps:
       - name: 🛠️ Checkout repository
         uses: actions/checkout@v7
@@ -32,7 +36,20 @@ jobs:
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
-          
+
+      - name: Cache key
+        id: xcode
+        run: |
+          version="$(xcodebuild -version | awk 'NR==1{print $2}')"
+          if [ "${{ github.ref }}" = "refs/heads/prod" ]; then
+            sdk=iphoneos
+          else
+            sdk=iphonesimulator
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sdk=$sdk" >> "$GITHUB_OUTPUT"
+          mkdir -p .build/CompilationCache .build/DerivedData
+
       - name: ⚙️ Run XcodeGen
         id: setup
         run: |
@@ -46,6 +63,32 @@ jobs:
           # write AuthKey.p8 absolute path for xcodebuild to use
           echo "auth-key-path=$PWD/.meta/config/AuthKey.p8" >> "$GITHUB_OUTPUT"
           echo "AUTH_KEY_PATH=$PWD/.meta/config/AuthKey.p8" >> "$GITHUB_ENV"
+
+      # Runner is ephemeral (GitHub Actions 100000xxxx) and checkout wipes the
+      # workspace, so DerivedData never survives. Two caches:
+      # - SourcePackages: binary xcframeworks (FFmpeg/MPV/ONNX, ~3GB) plus
+      #   checkouts. Keyed on the package spec, not on app source.
+      # - CompilationCache: Xcode 27 CAS. Content-addressed, so a clean
+      #   checkout can still replay unchanged Swift/C files. Paths on this
+      #   runner are stable (/Users/runner/work/...), so prefix mapping is
+      #   left off — it rewrites debug info and can break symbolication.
+      - name: Restore package cache
+        id: spm
+        uses: actions/cache/restore@v6
+        with:
+          path: .build/DerivedData/SourcePackages
+          key: ios-spm-${{ hashFiles('.meta/project.yml', 'project.yml', 'modules/**/Package.swift', 'library/**/Package.swift') }}
+          restore-keys: |
+            ios-spm-
+
+      - name: Restore compilation cache
+        id: cas
+        uses: actions/cache/restore@v6
+        with:
+          path: .build/CompilationCache
+          key: ios-cas-${{ steps.xcode.outputs.version }}-${{ steps.xcode.outputs.sdk }}-${{ github.run_id }}
+          restore-keys: |
+            ios-cas-${{ steps.xcode.outputs.version }}-${{ steps.xcode.outputs.sdk }}-
 
       - name: 🔑 Import code sign
         if: github.ref == 'refs/heads/prod'
@@ -64,6 +107,10 @@ jobs:
           build-number: ${{ github.run_number }}
           zip-result-bundle: true
           extra-arguments: -skipMacroValidation
+          build-settings: |
+            COMPILATION_CACHE_ENABLE_CACHING=YES
+            COMPILATION_CACHE_KEEP_CAS_DIRECTORY=YES
+            COMPILATION_CACHE_CAS_PATH=${{ github.workspace }}/.build/CompilationCache
 
       - name: 📦 Build Signed
         id: build
@@ -85,6 +132,10 @@ jobs:
           authentication-key-issuer-id: ${{ secrets.APPSTORE_ISSUER_ID }}
           allow-provisioning-updates: true
           extra-arguments: -skipMacroValidation
+          build-settings: |
+            COMPILATION_CACHE_ENABLE_CACHING=YES
+            COMPILATION_CACHE_KEEP_CAS_DIRECTORY=YES
+            COMPILATION_CACHE_CAS_PATH=${{ github.workspace }}/.build/CompilationCache
 
       - name: 📤 Upload Logs
         uses: actions/upload-artifact@v7
@@ -107,3 +158,23 @@ jobs:
           api-key-id: ${{ secrets.APPSTORE_API_KEY_ID }}
           api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
           wait-for-processing: false
+
+      - name: Report cache sizes
+        if: success()
+        run: du -sh .build/CompilationCache .build/DerivedData/SourcePackages 2>/dev/null || true
+
+      - name: Save package cache
+        if: success() && steps.spm.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .build/DerivedData/SourcePackages
+          key: ios-spm-${{ hashFiles('.meta/project.yml', 'project.yml', 'modules/**/Package.swift', 'library/**/Package.swift') }}
+
+      - name: Save compilation cache
+        if: success()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .build/CompilationCache
+          key: ios-cas-${{ steps.xcode.outputs.version }}-${{ steps.xcode.outputs.sdk }}-${{ github.run_id }}
