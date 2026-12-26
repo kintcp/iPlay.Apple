@@ -180,6 +180,7 @@ jobs:
           scheme: iPlay.MacOS
           sdk: macosx
           action: archive
+          extra-arguments: -skipMacroValidation
           archive-path: .build/Artifacts/iPlay.MacOS.xcarchive
           export-options-plist: .meta/config/macos/export.options.app-store.plist
           export-path: .build/Artifacts/app-store
@@ -218,6 +219,7 @@ jobs:
           scheme: iPlay.MacOS.DMG
           sdk: macosx
           action: archive
+          extra-arguments: -skipMacroValidation
           archive-path: .build/Artifacts/iPlay.MacOS.DMG.xcarchive
           export-options-plist: .meta/config/macos/export.options.developer-id.plist
           export-path: .build/Artifacts/developer-id

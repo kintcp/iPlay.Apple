@@ -72,6 +72,7 @@ jobs:
           scheme: iPlay.TV
           sdk: appletvos
           action: archive
+          extra-arguments: -skipMacroValidation
           archive-path: .build/Archives/iPlay.xcarchive
           export-options-plist: .meta/config/tvos/export.options.app-store.plist
           build-number: ${{ github.run_number }}
