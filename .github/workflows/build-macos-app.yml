@@ -100,6 +100,11 @@ jobs:
         with:
           xcode-version: latest-stable
 
+      # Xcode 27 does not ship the Metal compiler. iOS already downloads it
+      # after selecting Xcode; the archive fails without this step.
+      - name: 🧰 Download Metal Toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
       - name: Cache key
         id: xcode
         run: |

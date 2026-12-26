@@ -46,6 +46,10 @@ jobs:
         with:
           xcode-version: latest-stable
 
+      # Same gap as macOS: Xcode 27 does not ship the Metal compiler.
+      - name: 🧰 Download Metal Toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
       - name: 🔑 Import code sign
         if: github.ref == 'refs/heads/prod'
         uses: saltpi/import-codesign-certs@main
