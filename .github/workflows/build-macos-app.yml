@@ -63,7 +63,7 @@ jobs:
   release:
     # needs: test
     if: github.ref == 'refs/heads/prod'
-    runs-on: macos-26
+    runs-on: xcode-27
     # TestFlight, notarization, and the first compilation-cache upload can each take a while.
     timeout-minutes: 120
     permissions:
@@ -98,7 +98,7 @@ jobs:
       - name: 🔨 Setup Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: "~26.4.0"
+          xcode-version: latest-stable
 
       - name: Cache key
         id: xcode
@@ -107,7 +107,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           mkdir -p .build/CompilationCache .build/DerivedData
 
-      # Separate from the iOS caches: this job is Xcode 26.4 / macosx, and a
+      # Separate from the iOS caches: this job is Xcode 27 / macosx, and a
       # shared key would restore the wrong artifacts and evict the iOS entries.
       - name: Restore package cache
         id: spm
