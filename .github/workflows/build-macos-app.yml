@@ -61,30 +61,11 @@ jobs:
   #         if-no-files-found: warn
 
   release:
-    name: release (${{ matrix.id }})
     # needs: test
     if: github.ref == 'refs/heads/prod'
     runs-on: xcode-27
     # TestFlight, notarization, and the first compilation-cache upload can each take a while.
     timeout-minutes: 120
-    # App Store and Developer ID do not depend on each other. A DMG failure
-    # must not cancel a TestFlight upload that is already running.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - id: app-store
-            scheme: iPlay.MacOS
-            archive_name: iPlay.MacOS.xcarchive
-            export_plist: .meta/config/macos/export.options.app-store.plist
-            export_dir: app-store
-            distribution: app-store
-          - id: developer-id
-            scheme: iPlay.MacOS.DMG
-            archive_name: iPlay.MacOS.DMG.xcarchive
-            export_plist: .meta/config/macos/export.options.developer-id.plist
-            export_dir: developer-id
-            distribution: developer-id
     permissions:
       contents: write
       # actions/cache save needs this. Job permissions replace the workflow set.
@@ -133,8 +114,6 @@ jobs:
 
       # Separate from the iOS caches: this job is Xcode 27 / macosx, and a
       # shared key would restore the wrong artifacts and evict the iOS entries.
-      # The two matrix legs keep separate compilation caches; SourcePackages
-      # are the same and stay on one key.
       - name: Restore package cache
         id: spm
         uses: actions/cache/restore@v6
@@ -149,9 +128,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .build/CompilationCache
-          key: macos-cas-${{ steps.xcode.outputs.version }}-macosx-${{ matrix.id }}-${{ github.run_id }}
+          key: macos-cas-${{ steps.xcode.outputs.version }}-macosx-${{ github.run_id }}
           restore-keys: |
-            macos-cas-${{ steps.xcode.outputs.version }}-macosx-${{ matrix.id }}-
+            macos-cas-${{ steps.xcode.outputs.version }}-macosx-
 
       - name: 🔑 Import Code Signing Certificates
         # One .p12 with Apple Distribution, Mac Installer Distribution and
@@ -186,7 +165,7 @@ jobs:
           api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
           version-file: .meta/config/version.xcconfig
           platform: "MAC_OS"
-
+      
       - name: 👀 Print Version
         id: info
         run: |
@@ -199,18 +178,17 @@ jobs:
           echo "git-commit-hash=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: 📦 Archive and Export for App Store
-        if: matrix.distribution == 'app-store'
         id: build
         uses: saltpi/xcodebuild@main
         with:
           project: iPlay.xcodeproj
-          scheme: ${{ matrix.scheme }}
+          scheme: iPlay.MacOS
           sdk: macosx
           action: archive
           extra-arguments: -skipMacroValidation
-          archive-path: .build/Artifacts/${{ matrix.archive_name }}
-          export-options-plist: ${{ matrix.export_plist }}
-          export-path: .build/Artifacts/${{ matrix.export_dir }}
+          archive-path: .build/Artifacts/iPlay.MacOS.xcarchive
+          export-options-plist: .meta/config/macos/export.options.app-store.plist
+          export-path: .build/Artifacts/app-store
           disable-automatic-package-resolution: false
           # run_attempt makes a re-run upload a new, higher build instead of
           # being rejected as a duplicate.
@@ -224,10 +202,9 @@ jobs:
             COMPILATION_CACHE_KEEP_CAS_DIRECTORY=YES
             COMPILATION_CACHE_CAS_PATH=${{ github.workspace }}/.build/CompilationCache
 
-      # TestFlight runs in its own matrix leg, so a notary-service outage on
-      # the Developer ID leg cannot block it.
+      # TestFlight runs before the DMG so a notary-service outage can't block
+      # it. To never upload twice instead, move this step after Notarize DMG.
       - name: 🚀 Upload TestFlight Build
-        if: matrix.distribution == 'app-store'
         uses: saltpi/upload-testflight-build@main
         with:
           app-path: ${{ steps.build.outputs.pkg-path }}
@@ -240,18 +217,17 @@ jobs:
           wait-for-processing: false
 
       - name: 📦 Archive and Export for Distribution
-        if: matrix.distribution == 'developer-id'
         id: devid
         uses: saltpi/xcodebuild@main
         with:
           project: iPlay.xcodeproj
-          scheme: ${{ matrix.scheme }}
+          scheme: iPlay.MacOS.DMG
           sdk: macosx
           action: archive
           extra-arguments: -skipMacroValidation
-          archive-path: .build/Artifacts/${{ matrix.archive_name }}
-          export-options-plist: ${{ matrix.export_plist }}
-          export-path: .build/Artifacts/${{ matrix.export_dir }}
+          archive-path: .build/Artifacts/iPlay.MacOS.DMG.xcarchive
+          export-options-plist: .meta/config/macos/export.options.developer-id.plist
+          export-path: .build/Artifacts/developer-id
           disable-automatic-package-resolution: false
           # run_attempt makes a re-run upload a new, higher build instead of
           # being rejected as a duplicate.
@@ -261,8 +237,17 @@ jobs:
             COMPILATION_CACHE_KEEP_CAS_DIRECTORY=YES
             COMPILATION_CACHE_CAS_PATH=${{ github.workspace }}/.build/CompilationCache
 
+      # - name: 🔏 Export Developer ID
+      #   id: devid
+      #   uses: saltpi/xcodebuild@main
+      #   with:
+      #     scheme: iPlay.MacOS.DMG
+      #     action: export
+      #     archive-path: ${{ steps.devbuild.outputs.archive-path }}
+      #     export-options-plist: .meta/config/macos/export.options.developer-id.plist
+      #     export-path: .build/Artifacts/developer-id
+
       - name: 💿 Create DMG
-        if: matrix.distribution == 'developer-id'
         id: dmg
         uses: saltpi/create-dmg@main
         with:
@@ -271,7 +256,6 @@ jobs:
           team-id: SNZWBGWPDW
 
       - name: 🛡️ Notarize DMG
-        if: matrix.distribution == 'developer-id'
         uses: saltpi/notarize@main
         with:
           path: ${{ steps.dmg.outputs.dmg-path }}
@@ -280,7 +264,6 @@ jobs:
           api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
 
       - name: 📤 Upload DMG
-        if: matrix.distribution == 'developer-id'
         uses: actions/upload-artifact@v7
         with:
           name: iPlay-dmg
@@ -288,7 +271,6 @@ jobs:
           if-no-files-found: error
 
       - name: 🎉 Create GitHub Release
-        if: matrix.distribution == 'developer-id'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.APP_VERSION }}-${{ github.run_number }}
@@ -303,7 +285,7 @@ jobs:
         run: du -sh .build/CompilationCache .build/DerivedData/SourcePackages 2>/dev/null || true
 
       - name: Save package cache
-        if: success() && steps.spm.outputs.cache-hit != 'true' && matrix.id == 'app-store'
+        if: success() && steps.spm.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
@@ -316,13 +298,13 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .build/CompilationCache
-          key: macos-cas-${{ steps.xcode.outputs.version }}-macosx-${{ matrix.id }}-${{ github.run_id }}
+          key: macos-cas-${{ steps.xcode.outputs.version }}-macosx-${{ github.run_id }}
 
       - name: 📤 Upload Logs
         uses: actions/upload-artifact@v7
         if: ${{ failure() || cancelled() }}
         with:
-          name: logs-release-${{ matrix.id }}
+          name: logs-release
           include-hidden-files: true
           path: .build/*.log
           if-no-files-found: warn
